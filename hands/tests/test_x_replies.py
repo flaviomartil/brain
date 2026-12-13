@@ -388,6 +388,31 @@ class Waiting(Scratch):
         self.aged(101, 1)
         self.assertEqual(x_replies.waiting(), [])
 
+    def test_a_cold_mention_is_still_offered_once_the_old_reserve_share_fills(self):
+        # #1611: #894 left cold mentions offered but unselected once today's
+        # replies reached cap minus X_REPLY_RESERVE (here 3 of 4). That
+        # reserve is gone, so the mention is offered up to the total cap,
+        # even with the old setting still present in the env file.
+        self.mention(101, "@tinyterminal_ @someone what about this?", who="cold", conv="100", in_reply_to="99")
+        self.conn.executemany(
+            "INSERT INTO x_posts (id, kind, text, created_at) VALUES (?, 'reply', 'ok', ?)",
+            [(str(900 + i), NOW - 300 + i) for i in range(3)])
+        (Path(self.tmp.name) / "secrets" / "teeny.env").write_text(
+            "MIND=1\nX_REPLIES_MAX_PER_DAY=4\nX_REPLY_RESERVE=1\n")
+        hand._ENV_CACHE = None
+        # The identity lookup the old cold-share skip used, when it exists:
+        # without it the scratch identity is empty and the old code would
+        # not skip either, so the mock is what makes this a regression test.
+        import contextlib
+        from unittest import mock
+
+        account = (mock.patch.object(x_replies, "_account", return_value={"id": "real-account"})
+                   if hasattr(x_replies, "_account") else contextlib.nullcontext())
+        with account:
+            self.assertEqual([m["id"] for m in x_replies.waiting(limit=5)], ["101"])
+        self.assertEqual(self.conn.execute(
+            "SELECT status FROM x_mentions WHERE id = '101'").fetchone()[0], "offered")
+
     def test_off_with_x_replies_0(self):
         (Path(self.tmp.name) / "secrets" / "teeny.env").write_text("MIND=1\nX_REPLIES=0\n")
         hand._ENV_CACHE = None
